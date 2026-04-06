@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Lightweight Session class for OpenViking client.
 
 Session delegates all operations to the underlying Client (LocalClient or AsyncHTTPClient).
@@ -9,6 +9,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from openviking.message.part import Part
+from openviking.telemetry import TelemetryRequest
 from openviking_cli.session.user_id import UserIdentifier
 
 if TYPE_CHECKING:
@@ -57,13 +58,22 @@ class Session:
             return await self._client.add_message(self.session_id, role, parts=parts_dicts)
         return await self._client.add_message(self.session_id, role, content=content)
 
-    async def commit(self) -> Dict[str, Any]:
+    async def commit(self, telemetry: TelemetryRequest = False) -> Dict[str, Any]:
         """Commit the session (archive messages and extract memories).
 
         Returns:
             Commit result
         """
-        return await self._client.commit_session(self.session_id)
+        return await self._client.commit_session(self.session_id, telemetry=telemetry)
+
+    async def commit_async(self, telemetry: TelemetryRequest = False) -> Dict[str, Any]:
+        """Commit the session asynchronously (archive messages and extract memories).
+           Used in viking bot for committing.
+
+        Returns:
+            Commit result
+        """
+        return await self.commit(telemetry)
 
     async def delete(self) -> None:
         """Delete the session."""
@@ -76,6 +86,14 @@ class Session:
             Session details
         """
         return await self._client.get_session(self.session_id)
+
+    async def get_session_context(self, token_budget: int = 128_000) -> Dict[str, Any]:
+        """Get assembled session context."""
+        return await self._client.get_session_context(self.session_id, token_budget=token_budget)
+
+    async def get_archive(self, archive_id: str) -> Dict[str, Any]:
+        """Get one completed archive for the session."""
+        return await self._client.get_session_archive(self.session_id, archive_id)
 
     def __repr__(self) -> str:
         return f"Session(id={self.session_id}, user={self.user.__str__()})"

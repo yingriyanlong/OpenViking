@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """
 Hierarchical retriever for OpenViking.
 
@@ -9,6 +9,7 @@ and rerank-based relevance scoring.
 
 import heapq
 import logging
+import math
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,6 +20,7 @@ from openviking.retrieve.retrieval_stats import get_stats_collector
 from openviking.server.identity import RequestContext, Role
 from openviking.storage import VikingDBManager, VikingDBManagerProxy
 from openviking.storage.viking_fs import get_viking_fs
+from openviking.telemetry import get_current_telemetry
 from openviking.utils.time_utils import parse_iso_datetime
 from openviking_cli.retrieve.types import (
     ContextType,
@@ -46,7 +48,7 @@ class HierarchicalRetriever:
     MAX_RELATIONS = 5  # Maximum relations per resource
     SCORE_PROPAGATION_ALPHA = 0.5  # Score propagation coefficient
     DIRECTORY_DOMINANCE_RATIO = 1.2  # Directory score must exceed max child score
-    GLOBAL_SEARCH_TOPK = 5  # Global retrieval count
+    GLOBAL_SEARCH_TOPK = 10  # Global retrieval count (more candidates = better rerank precision)
     HOTNESS_ALPHA = 0.2  # Weight for hotness score in final ranking (0 = disabled)
     LEVEL_URI_SUFFIX = {0: ".abstract.md", 1: ".overview.md"}
 
@@ -70,11 +72,12 @@ class HierarchicalRetriever:
         # Use rerank threshold if available, otherwise use a default
         self.threshold = rerank_config.threshold if rerank_config else 0
 
-        # Initialize rerank client only if config is available
+        # Initialize rerank client — all providers go through unified dispatch
         if rerank_config and rerank_config.is_available():
             self._rerank_client = RerankClient.from_config(rerank_config)
+            provider = rerank_config._effective_provider()
             logger.info(
-                f"[HierarchicalRetriever] Rerank config available, threshold={self.threshold}"
+                f"[HierarchicalRetriever] Rerank enabled (provider={provider}), threshold={self.threshold}"
             )
         else:
             self._rerank_client = None
@@ -102,9 +105,7 @@ class HierarchicalRetriever:
             grep_patterns: Keyword match pattern list
             scope_dsl: Additional scope constraints passed from public find/search filter
         """
-
         t0 = time.monotonic()
-
         # Use custom threshold or default threshold
         effective_threshold = score_threshold if score_threshold is not None else self.threshold
 
@@ -128,7 +129,7 @@ class HierarchicalRetriever:
         query_vector = None
         sparse_query_vector = None
         if self.embedder:
-            result: EmbedResult = self.embedder.embed(query.query)
+            result: EmbedResult = self.embedder.embed(query.query, is_query=True)
             query_vector = result.dense_vector
             sparse_query_vector = result.sparse_vector
 
@@ -146,7 +147,7 @@ class HierarchicalRetriever:
             context_type=query.context_type.value if query.context_type else None,
             target_dirs=target_dirs,
             scope_dsl=scope_dsl,
-            limit=min(limit, self.GLOBAL_SEARCH_TOPK),
+            limit=max(limit, self.GLOBAL_SEARCH_TOPK),
         )
 
         # Debug: Print all URIs in global_results
@@ -176,6 +177,12 @@ class HierarchicalRetriever:
 
         # 从 global_results 中提取 level 2 的文件作为初始候选者
         initial_candidates = [r for r in global_results if r.get("level", 2) == 2]
+
+        initial_candidates = self._prepare_initial_candidates(
+            query.query,
+            initial_candidates,
+            mode=mode,
+        )
 
         # Step 4: Recursive search
         candidates = await self._recursive_search(
@@ -234,6 +241,10 @@ class HierarchicalRetriever:
             extra_filter=scope_dsl,
             limit=limit,
         )
+        telemetry = get_current_telemetry()
+        telemetry.count("vector.searches", 1)
+        telemetry.count("vector.scored", len(results))
+        telemetry.count("vector.scanned", len(results))
         return results
 
     def _rerank_scores(
@@ -282,8 +293,12 @@ class HierarchicalRetriever:
         points = []
         seen = set()
 
+        global_results = [r for r in global_results if r.get("level", 2) != 2]
+
         # Results from global search
-        default_scores = [r.get("_score", 0.0) for r in global_results]
+        default_scores = [
+            s if math.isfinite(s) else 0.0 for s in (r.get("_score", 0.0) for r in global_results)
+        ]
         if self._rerank_client and mode == RetrieverMode.THINKING:
             docs = [str(r.get("abstract", "")) for r in global_results]
             query_scores = self._rerank_scores(query, docs, default_scores)
@@ -306,6 +321,32 @@ class HierarchicalRetriever:
                 seen.add(uri)
 
         return points
+
+    def _prepare_initial_candidates(
+        self,
+        query: str,
+        global_results: List[Dict[str, Any]],
+        mode: str = RetrieverMode.THINKING,
+    ) -> List[Dict[str, Any]]:
+        """Extract level-2 global hits and preserve rerank scores for them."""
+        initial_candidates = [dict(r) for r in global_results if r.get("level", 2) == 2]
+        if not initial_candidates:
+            return []
+
+        default_scores = [
+            s if math.isfinite(s) else 0.0
+            for s in (r.get("_score", 0.0) for r in initial_candidates)
+        ]
+        if self._rerank_client and mode == RetrieverMode.THINKING:
+            docs = [str(r.get("abstract", "")) for r in initial_candidates]
+            query_scores = self._rerank_scores(query, docs, default_scores)
+        else:
+            query_scores = default_scores
+
+        for candidate, score in zip(initial_candidates, query_scores):
+            candidate["_score"] = score
+
+        return initial_candidates
 
     async def _recursive_search(
         self,
@@ -388,11 +429,17 @@ class HierarchicalRetriever:
                 extra_filter=scope_dsl,
                 limit=pre_filter_limit,
             )
+            telemetry = get_current_telemetry()
+            telemetry.count("vector.searches", 1)
+            telemetry.count("vector.scored", len(results))
+            telemetry.count("vector.scanned", len(results))
 
             if not results:
                 continue
 
-            query_scores = [r.get("_score", 0.0) for r in results]
+            query_scores = [
+                s if math.isfinite(s) else 0.0 for s in (r.get("_score", 0.0) for r in results)
+            ]
             if self._rerank_client and mode == RetrieverMode.THINKING:
                 documents = [str(r.get("abstract", "")) for r in results]
                 query_scores = self._rerank_scores(query, documents, query_scores)
@@ -409,6 +456,7 @@ class HierarchicalRetriever:
                     )
                     continue
 
+                telemetry.count("vector.passed", 1)
                 # Deduplicate by URI and keep the highest-scored candidate.
                 previous = collected_by_uri.get(uri)
                 if previous is None or final_score > previous.get("_final_score", 0):
@@ -477,6 +525,9 @@ class HierarchicalRetriever:
                             relations.append(RelatedContext(uri=uri, abstract=abstract))
 
             semantic_score = c.get("_final_score", c.get("_score", 0.0))
+            # Fix: clamp inf/nan scores from vector search (#inf-score)
+            if not math.isfinite(semantic_score):
+                semantic_score = 0.0
 
             # --- hotness boost ---
             updated_at_raw = c.get("updated_at")
@@ -497,6 +548,8 @@ class HierarchicalRetriever:
 
             alpha = self.HOTNESS_ALPHA
             final_score = (1 - alpha) * semantic_score + alpha * h_score
+            if not math.isfinite(final_score):
+                final_score = 0.0
             level = c.get("level", 2)
             display_uri = self._append_level_suffix(c.get("uri", ""), level)
 

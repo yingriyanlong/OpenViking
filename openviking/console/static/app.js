@@ -1712,22 +1712,23 @@ function bindAddResource() {
 
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("telemetry", "true");
 
       setOutput(`Uploading ${file.name} ...`);
       const uploadPayload = await callConsole("/ov/resources/temp_upload", {
         method: "POST",
         body: formData,
       });
-      const tempPath = uploadPayload.result?.temp_path;
-      if (!tempPath) {
-        throw new Error("Temp upload did not return temp_path.");
+      const tempFileId = uploadPayload.result?.temp_file_id;
+      if (!tempFileId) {
+        throw new Error("Temp upload did not return temp_file_id.");
       }
 
       const addPayload = await callConsole("/ov/resources", {
         method: "POST",
         body: JSON.stringify({
           ...buildAddResourcePayload(),
-          temp_path: tempPath,
+          temp_file_id: tempFileId,
         }),
       });
 
@@ -1736,6 +1737,10 @@ function bindAddResource() {
         result: {
           upload: uploadPayload.result,
           add_resource: addPayload.result,
+        },
+        telemetry: {
+          upload: uploadPayload.telemetry,
+          add_resource: addPayload.telemetry,
         },
       });
     } catch (error) {

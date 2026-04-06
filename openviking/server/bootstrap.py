@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Bootstrap script for OpenViking HTTP Server."""
 
 import argparse
@@ -112,8 +112,15 @@ def main():
     if args.config is not None:
         os.environ["OPENVIKING_CONFIG_FILE"] = args.config
 
+    from openviking_cli.utils.config.open_viking_config import OpenVikingConfigSingleton
+
     # Load server config from ov.conf
-    config = load_server_config(args.config)
+    try:
+        config = load_server_config(args.config)
+        OpenVikingConfigSingleton.initialize(config_path=args.config)
+    except (FileNotFoundError, ValueError) as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
 
     # Override with command line arguments
     if args.host is not None:

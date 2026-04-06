@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Async HTTP Client for OpenViking.
 
 Implements BaseClient interface using HTTP calls to OpenViking Server.
@@ -13,11 +13,13 @@ from typing import Any, Dict, List, Optional, Union
 
 import httpx
 
+from openviking.telemetry import TelemetryRequest, normalize_telemetry_request
 from openviking_cli.client.base import BaseClient
 from openviking_cli.exceptions import (
     AlreadyExistsError,
     DeadlineExceededError,
     EmbeddingFailedError,
+    FailedPreconditionError,
     InternalError,
     InvalidArgumentError,
     InvalidURIError,
@@ -34,14 +36,7 @@ from openviking_cli.exceptions import (
 from openviking_cli.retrieve.types import FindResult
 from openviking_cli.session.user_id import UserIdentifier
 from openviking_cli.utils import run_async
-from openviking_cli.utils.config.config_loader import (
-    load_json_config,
-    resolve_config_path,
-)
-from openviking_cli.utils.config.consts import (
-    DEFAULT_OVCLI_CONF,
-    OPENVIKING_CLI_CONFIG_ENV,
-)
+from openviking_cli.utils.config.ovcli_config import load_ovcli_config
 from openviking_cli.utils.uri import VikingURI
 
 # Error code to exception class mapping
@@ -50,6 +45,7 @@ ERROR_CODE_TO_EXCEPTION = {
     "INVALID_URI": InvalidURIError,
     "NOT_FOUND": NotFoundError,
     "ALREADY_EXISTS": AlreadyExistsError,
+    "FAILED_PRECONDITION": FailedPreconditionError,
     "UNAUTHENTICATED": UnauthenticatedError,
     "PERMISSION_DENIED": PermissionDeniedError,
     "UNAVAILABLE": UnavailableError,
@@ -133,7 +129,10 @@ class AsyncHTTPClient(BaseClient):
         self,
         url: Optional[str] = None,
         api_key: Optional[str] = None,
+        user_id: Optional[str] = None,
         agent_id: Optional[str] = None,
+        account: Optional[str] = None,
+        user: Optional[str] = None,
         timeout: float = 60.0,
     ):
         """Initialize AsyncHTTPClient.
@@ -141,21 +140,32 @@ class AsyncHTTPClient(BaseClient):
         Args:
             url: OpenViking Server URL. If not provided, reads from ovcli.conf.
             api_key: API key for authentication. If not provided, reads from ovcli.conf.
+            user_id: User identifier. If not provided, defaults to "default".
             agent_id: Agent identifier. If not provided, reads from ovcli.conf.
+            account: Account identifier for multi-tenant auth. Required when using root key
+                     to access tenant-scoped APIs. If not provided, reads from ovcli.conf.
+            user: User identifier for multi-tenant auth. Required when using root key
+                  to access tenant-scoped APIs. If not provided, reads from ovcli.conf.
             timeout: HTTP request timeout in seconds. Default 60.0.
         """
-        if url is None:
-            # print(f"OPENVIKING_CLI_CONFIG_ENV={OPENVIKING_CLI_CONFIG_ENV}")
-            # print(f"DEFAULT_OVCLI_CONF={DEFAULT_OVCLI_CONF}")
-            config_path = resolve_config_path(None, OPENVIKING_CLI_CONFIG_ENV, DEFAULT_OVCLI_CONF)
-            if config_path:
-                cfg = load_json_config(config_path)
-
-                url = cfg.get("url")
-                api_key = api_key or cfg.get("api_key")
-                agent_id = agent_id or cfg.get("agent_id")
+        should_load_cli_config = (
+            url is None
+            or api_key is None
+            or agent_id is None
+            or account is None
+            or user is None
+            or timeout == 60.0
+        )
+        if should_load_cli_config:
+            cli_config = load_ovcli_config()
+            if cli_config is not None:
+                url = url or cli_config.url
+                api_key = api_key or cli_config.api_key
+                agent_id = agent_id or cli_config.agent_id
+                account = account or cli_config.account
+                user = user or cli_config.user
                 if timeout == 60.0:  # only override default with config value
-                    timeout = cfg.get("timeout", 60.0)
+                    timeout = cli_config.timeout
         if not url:
             raise ValueError(
                 "url is required. Pass it explicitly or configure in "
@@ -164,6 +174,8 @@ class AsyncHTTPClient(BaseClient):
         self._url = url.rstrip("/")
         self._api_key = api_key
         self._agent_id = agent_id
+        self._account = account
+        self._user_id = user
         self._user = UserIdentifier.the_default_user()
         self._timeout = timeout
         self._http: Optional[httpx.AsyncClient] = None
@@ -178,6 +190,10 @@ class AsyncHTTPClient(BaseClient):
             headers["X-API-Key"] = self._api_key
         if self._agent_id:
             headers["X-OpenViking-Agent"] = self._agent_id
+        if self._account:
+            headers["X-OpenViking-Account"] = self._account
+        if self._user_id:
+            headers["X-OpenViking-User"] = self._user_id
         self._http = httpx.AsyncClient(
             base_url=self._url,
             headers=headers,
@@ -196,8 +212,8 @@ class AsyncHTTPClient(BaseClient):
 
     # ============= Internal Helpers =============
 
-    def _handle_response(self, response: httpx.Response) -> Any:
-        """Handle HTTP response and extract result or raise exception."""
+    def _handle_response_data(self, response: httpx.Response) -> Dict[str, Any]:
+        """Handle HTTP response and return the decoded response envelope."""
         try:
             data = response.json()
         except Exception:
@@ -206,7 +222,7 @@ class AsyncHTTPClient(BaseClient):
                     f"HTTP {response.status_code}: {response.text or 'empty response'}",
                     code="INTERNAL",
                 )
-            return None
+            return {}
         if data.get("status") == "error":
             self._raise_exception(data.get("error", {}))
         if not response.is_success:
@@ -214,7 +230,33 @@ class AsyncHTTPClient(BaseClient):
                 data.get("detail", f"HTTP {response.status_code}"),
                 code="UNKNOWN",
             )
-        return data.get("result")
+        return data
+
+    def _handle_response(self, response: httpx.Response) -> Any:
+        """Handle HTTP response and extract result or raise exception."""
+        return self._handle_response_data(response).get("result")
+
+    @staticmethod
+    def _validate_telemetry(telemetry: TelemetryRequest) -> TelemetryRequest:
+        normalize_telemetry_request(telemetry)
+        return telemetry
+
+    @staticmethod
+    def _attach_telemetry(result: Any, response_data: Dict[str, Any]) -> Any:
+        telemetry = response_data.get("telemetry")
+        if telemetry is None:
+            return result
+
+        if result is None:
+            payload: Dict[str, Any] = {}
+            payload["telemetry"] = telemetry
+            return payload
+
+        if isinstance(result, dict):
+            result["telemetry"] = telemetry
+            return result
+
+        return result
 
     def _raise_exception(self, error: Dict[str, Any]) -> None:
         """Raise appropriate exception based on error code."""
@@ -242,14 +284,6 @@ class AsyncHTTPClient(BaseClient):
         else:
             raise exc_class(message)
 
-    def _is_local_server(self) -> bool:
-        """Check if the server URL is localhost or 127.0.0.1."""
-        from urllib.parse import urlparse
-
-        parsed_url = urlparse(self._url)
-        hostname = parsed_url.hostname
-        return hostname in ("localhost", "127.0.0.1")
-
     def _zip_directory(self, dir_path: str) -> str:
         """Create a temporary zip file from a directory."""
         dir_path = Path(dir_path)
@@ -269,7 +303,7 @@ class AsyncHTTPClient(BaseClient):
         return str(zip_path)
 
     async def _upload_temp_file(self, file_path: str) -> str:
-        """Upload a file to /api/v1/resources/temp_upload and return the temp_path."""
+        """Upload a file to /api/v1/resources/temp_upload and return the temp_file_id."""
         with open(file_path, "rb") as f:
             files = {"file": (Path(file_path).name, f, "application/octet-stream")}
             response = await self._http.post(
@@ -277,7 +311,7 @@ class AsyncHTTPClient(BaseClient):
                 files=files,
             )
         result = self._handle_response(response)
-        return result.get("temp_path", "")
+        return result.get("temp_file_id", "")
 
     # ============= Resource Management =============
 
@@ -296,9 +330,10 @@ class AsyncHTTPClient(BaseClient):
         exclude: Optional[str] = None,
         directly_upload_media: bool = True,
         preserve_structure: Optional[bool] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add resource to OpenViking."""
-        # Validate that only one of 'to' or 'parent' is set
+        telemetry = self._validate_telemetry(telemetry)
         if to and parent:
             raise ValueError("Cannot specify both 'to' and 'parent' at the same time.")
 
@@ -314,22 +349,23 @@ class AsyncHTTPClient(BaseClient):
             "include": include,
             "exclude": exclude,
             "directly_upload_media": directly_upload_media,
+            "telemetry": telemetry,
         }
         if preserve_structure is not None:
             request_data["preserve_structure"] = preserve_structure
 
         path_obj = Path(path)
-        if path_obj.exists() and not self._is_local_server():
+        if path_obj.exists():
             if path_obj.is_dir():
                 zip_path = self._zip_directory(path)
                 try:
-                    temp_path = await self._upload_temp_file(zip_path)
-                    request_data["temp_path"] = temp_path
+                    temp_file_id = await self._upload_temp_file(zip_path)
+                    request_data["temp_file_id"] = temp_file_id
                 finally:
                     Path(zip_path).unlink(missing_ok=True)
             elif path_obj.is_file():
-                temp_path = await self._upload_temp_file(path)
-                request_data["temp_path"] = temp_path
+                temp_file_id = await self._upload_temp_file(path)
+                request_data["temp_file_id"] = temp_file_id
             else:
                 request_data["path"] = path
         else:
@@ -339,15 +375,18 @@ class AsyncHTTPClient(BaseClient):
             "/api/v1/resources",
             json=request_data,
         )
-        return self._handle_response(response)
+        response_data = self._handle_response_data(response)
+        return self._attach_telemetry(response_data.get("result"), response_data)
 
     async def add_skill(
         self,
         data: Any,
         wait: bool = False,
         timeout: Optional[float] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add skill to OpenViking."""
+        telemetry = self._validate_telemetry(telemetry)
         request_data = {
             "wait": wait,
             "timeout": timeout,
@@ -355,17 +394,17 @@ class AsyncHTTPClient(BaseClient):
 
         if isinstance(data, str):
             path_obj = Path(data)
-            if path_obj.exists() and not self._is_local_server():
+            if path_obj.exists():
                 if path_obj.is_dir():
                     zip_path = self._zip_directory(data)
                     try:
-                        temp_path = await self._upload_temp_file(zip_path)
-                        request_data["temp_path"] = temp_path
+                        temp_file_id = await self._upload_temp_file(zip_path)
+                        request_data["temp_file_id"] = temp_file_id
                     finally:
                         Path(zip_path).unlink(missing_ok=True)
                 elif path_obj.is_file():
-                    temp_path = await self._upload_temp_file(data)
-                    request_data["temp_path"] = temp_path
+                    temp_file_id = await self._upload_temp_file(data)
+                    request_data["temp_file_id"] = temp_file_id
                 else:
                     request_data["data"] = data
             else:
@@ -375,9 +414,10 @@ class AsyncHTTPClient(BaseClient):
 
         response = await self._http.post(
             "/api/v1/skills",
-            json=request_data,
+            json={**request_data, "telemetry": telemetry},
         )
-        return self._handle_response(response)
+        response_data = self._handle_response_data(response)
+        return self._attach_telemetry(response_data.get("result"), response_data)
 
     async def wait_processed(self, timeout: Optional[float] = None) -> Dict[str, Any]:
         """Wait for all processing to complete."""
@@ -522,8 +562,10 @@ class AsyncHTTPClient(BaseClient):
         node_limit: Optional[int] = None,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict[str, Any]] = None,
+        telemetry: TelemetryRequest = False,
     ) -> FindResult:
         """Semantic search without session context."""
+        telemetry = self._validate_telemetry(telemetry)
         if target_uri:
             target_uri = VikingURI.normalize(target_uri)
         actual_limit = node_limit if node_limit is not None else limit
@@ -535,9 +577,11 @@ class AsyncHTTPClient(BaseClient):
                 "limit": actual_limit,
                 "score_threshold": score_threshold,
                 "filter": filter,
+                "telemetry": telemetry,
             },
         )
-        return FindResult.from_dict(self._handle_response(response))
+        response_data = self._handle_response_data(response)
+        return FindResult.from_dict(response_data.get("result") or {})
 
     async def search(
         self,
@@ -549,8 +593,10 @@ class AsyncHTTPClient(BaseClient):
         node_limit: Optional[int] = None,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict[str, Any]] = None,
+        telemetry: TelemetryRequest = False,
     ) -> FindResult:
         """Semantic search with optional session context."""
+        telemetry = self._validate_telemetry(telemetry)
         if target_uri:
             target_uri = VikingURI.normalize(target_uri)
         actual_limit = node_limit if node_limit is not None else limit
@@ -564,9 +610,11 @@ class AsyncHTTPClient(BaseClient):
                 "limit": actual_limit,
                 "score_threshold": score_threshold,
                 "filter": filter,
+                "telemetry": telemetry,
             },
         )
-        return FindResult.from_dict(self._handle_response(response))
+        response_data = self._handle_response_data(response)
+        return FindResult.from_dict(response_data.get("result") or {})
 
     async def grep(
         self,
@@ -649,9 +697,29 @@ class AsyncHTTPClient(BaseClient):
         response = await self._http.get("/api/v1/sessions")
         return self._handle_response(response)
 
-    async def get_session(self, session_id: str) -> Dict[str, Any]:
+    async def get_session(self, session_id: str, *, auto_create: bool = False) -> Dict[str, Any]:
         """Get session details."""
-        response = await self._http.get(f"/api/v1/sessions/{session_id}")
+        params = {}
+        if auto_create:
+            params["auto_create"] = "true"
+        response = await self._http.get(f"/api/v1/sessions/{session_id}", params=params)
+        return self._handle_response(response)
+
+    async def get_session_context(
+        self, session_id: str, token_budget: int = 128_000
+    ) -> Dict[str, Any]:
+        """Get assembled session context."""
+        response = await self._http.get(
+            f"/api/v1/sessions/{session_id}/context",
+            params={"token_budget": token_budget},
+        )
+        return self._handle_response(response)
+
+    async def get_session_archive(self, session_id: str, archive_id: str) -> Dict[str, Any]:
+        """Get one completed archive for a session."""
+        response = await self._http.get(
+            f"/api/v1/sessions/{session_id}/archives/{archive_id}",
+        )
         return self._handle_response(response)
 
     async def delete_session(self, session_id: str) -> None:
@@ -659,10 +727,31 @@ class AsyncHTTPClient(BaseClient):
         response = await self._http.delete(f"/api/v1/sessions/{session_id}")
         self._handle_response(response)
 
-    async def commit_session(self, session_id: str) -> Dict[str, Any]:
-        """Commit a session (archive and extract memories)."""
-        response = await self._http.post(f"/api/v1/sessions/{session_id}/commit")
+    async def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Query background task status.
+
+        Args:
+            task_id: Task ID (returned by commit)
+
+        Returns:
+            Task info dict, or None if not found
+        """
+        response = await self._http.get(f"/api/v1/tasks/{task_id}")
+        if response.status_code == 404:
+            return None
         return self._handle_response(response)
+
+    async def commit_session(
+        self, session_id: str, telemetry: TelemetryRequest = False
+    ) -> Dict[str, Any]:
+        """Commit a session (archive and extract memories)."""
+        telemetry = self._validate_telemetry(telemetry)
+        response = await self._http.post(
+            f"/api/v1/sessions/{session_id}/commit",
+            json={"telemetry": telemetry},
+        )
+        response_data = self._handle_response_data(response)
+        return self._attach_telemetry(response_data.get("result"), response_data)
 
     async def add_message(
         self,
@@ -670,6 +759,7 @@ class AsyncHTTPClient(BaseClient):
         role: str,
         content: str | None = None,
         parts: list[dict] | None = None,
+        created_at: str | None = None,
     ) -> Dict[str, Any]:
         """Add a message to a session.
 
@@ -678,6 +768,7 @@ class AsyncHTTPClient(BaseClient):
             role: Message role ("user" or "assistant")
             content: Text content (simple mode, backward compatible)
             parts: Parts array (full Part support mode)
+            created_at: Message creation time (ISO format string)
 
         If both content and parts are provided, parts takes precedence.
         """
@@ -688,6 +779,9 @@ class AsyncHTTPClient(BaseClient):
             payload["content"] = content
         else:
             raise ValueError("Either content or parts must be provided")
+
+        if created_at is not None:
+            payload["created_at"] = created_at
 
         response = await self._http.post(
             f"/api/v1/sessions/{session_id}/messages",
@@ -723,11 +817,13 @@ class AsyncHTTPClient(BaseClient):
         }
 
         file_path_obj = Path(file_path)
-        if file_path_obj.exists() and file_path_obj.is_file() and not self._is_local_server():
-            temp_path = await self._upload_temp_file(file_path)
-            request_data["temp_path"] = temp_path
-        else:
-            request_data["file_path"] = file_path
+        if not file_path_obj.exists():
+            raise FileNotFoundError(f"Local ovpack file not found: {file_path}")
+        if not file_path_obj.is_file():
+            raise ValueError(f"Path {file_path} is not a file")
+
+        temp_file_id = await self._upload_temp_file(file_path)
+        request_data["temp_file_id"] = temp_file_id
 
         response = await self._http.post(
             "/api/v1/pack/import",

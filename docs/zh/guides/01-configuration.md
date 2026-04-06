@@ -121,7 +121,7 @@ OpenViking 使用 JSON 配置文件（`ov.conf`）进行设置。配置文件支
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `max_concurrent` | int | 最大并发 Embedding 请求数（`embedding.max_concurrent`，默认：`10`） |
-| `provider` | str | `"volcengine"`、`"openai"`、`"vikingdb"` 或 `"jina"` |
+| `provider` | str | `"volcengine"`、`"openai"`、`"vikingdb"`、`"jina"`、`"voyage"`、`"minimax"` 或 `"gemini"` |
 | `api_key` | str | API Key |
 | `model` | str | 模型名称 |
 | `dimension` | int | 向量维度 |
@@ -142,6 +142,29 @@ OpenViking 使用 JSON 配置文件（`ov.conf`）进行设置。配置文件支
 - `volcengine`: 火山引擎 Embedding API
 - `vikingdb`: VikingDB Embedding API
 - `jina`: Jina AI Embedding API
+- `voyage`: Voyage AI Embedding API
+- `minimax`: MiniMax Embedding API
+- `gemini`: Google Gemini Embedding API（仅文本；需安装 `google-genai>=1.0.0`）
+
+**minimax provider 配置示例:**
+
+```json
+{
+  "embedding": {
+    "dense": {
+      "provider": "minimax",
+      "api_key": "your-minimax-api-key",
+      "model": "embo-01",
+      "dimension": 1536,
+      "query_param": "query",
+      "document_param": "db",
+      "extra_headers": {
+        "GroupId": "your-group-id"
+      }
+    }
+  }
+}
+```
 
 **vikingdb provider 配置示例:**
 
@@ -196,6 +219,51 @@ OpenViking 使用 JSON 配置文件（`ov.conf`）进行设置。配置文件支
 ```
 
 获取 API Key: https://jina.ai
+
+**gemini provider 配置示例:**
+
+> **注意：** 需安装 `pip install "google-genai>=1.0.0"`。异步批量嵌入：`pip install "openviking[gemini-async]"`。
+
+```json
+{
+  "embedding": {
+    "dense": {
+      "provider": "gemini",
+      "api_key": "your-google-api-key",
+      "model": "gemini-embedding-2-preview",
+      "dimension": 3072
+    }
+  }
+}
+```
+
+可用 Gemini 嵌入模型:
+- `gemini-embedding-2-preview`: 8192 token 输入限制, 1–3072 输出维度 (MRL)
+- `gemini-embedding-001`: 2048 token 输入限制, 1–3072 输出维度 (MRL)
+- `text-embedding-004`: 2048 token 输入限制, 768 输出维度（固定）
+
+推荐维度: `768`、`1536` 或 `3072`（默认: `3072`）。
+
+获取 API Key: https://aistudio.google.com/apikey
+
+**非对称检索**（索引和查询使用不同的 task type）:
+
+```json
+{
+  "embedding": {
+    "dense": {
+      "provider": "gemini",
+      "api_key": "your-google-api-key",
+      "model": "gemini-embedding-2-preview",
+      "dimension": 3072,
+      "query_param": "RETRIEVAL_QUERY",
+      "document_param": "RETRIEVAL_DOCUMENT"
+    }
+  }
+}
+```
+
+支持的 task type: `RETRIEVAL_QUERY`、`RETRIEVAL_DOCUMENT`、`SEMANTIC_SIMILARITY`、`CLASSIFICATION`、`CLUSTERING`、`CODE_RETRIEVAL_QUERY`、`QUESTION_ANSWERING`、`FACT_VERIFICATION`。
 
 #### Sparse Embedding
 
@@ -276,6 +344,8 @@ OpenViking 使用 JSON 配置文件（`ov.conf`）进行设置。配置文件支
 | `api_base` | str | API 端点（可选） |
 | `thinking` | bool | 启用思考模式（仅对部分火山模型生效，默认：`false`） |
 | `max_concurrent` | int | 语义处理阶段 LLM 最大并发调用数（默认：`100`） |
+| `extra_headers` | object | 自定义 HTTP 请求头（OpenAI 兼容 provider 可用，可选） |
+| `stream` | bool | 启用流式模式（OpenAI 兼容 provider 可用，默认：`false`） |
 
 **可用模型**
 
@@ -290,6 +360,76 @@ OpenViking 使用 JSON 配置文件（`ov.conf`）进行设置。配置文件支
 2. **L1（概览）**：~2k token 概览，包含导航信息
 
 如果未配置 VLM，L0/L1 将直接从内容生成（语义性较弱），多模态资源的描述可能有限。
+
+**自定义 HTTP Headers**
+
+对于 OpenAI 兼容的 provider（如 OpenRouter），可以通过 `extra_headers` 添加自定义 HTTP 请求头：
+
+```json
+{
+  "vlm": {
+    "provider": "openai",
+    "api_key": "your-api-key",
+    "model": "gpt-4o",
+    "api_base": "https://openrouter.ai/api/v1",
+    "extra_headers": {
+      "HTTP-Referer": "https://your-site.com",
+      "X-Title": "Your App Name"
+    }
+  }
+}
+```
+
+常见使用场景：
+- **OpenRouter**: 需要 `HTTP-Referer` 和 `X-Title` 来标识应用
+- **自定义代理**: 添加认证头或追踪头
+- **API 网关**: 添加版本或路由标识
+
+**流式模式**
+
+对于返回 SSE（Server-Sent Events）格式响应的 OpenAI 兼容 provider，启用 `stream` 模式：
+
+```json
+{
+  "vlm": {
+    "provider": "openai",
+    "api_key": "your-api-key",
+    "model": "gpt-4o",
+    "api_base": "https://api.example.com/v1",
+    "stream": true
+  }
+}
+```
+
+> **注意**: OpenAI SDK 需要 `stream=true` 才能正确解析 SSE 响应。使用强制返回 SSE 格式的 provider 时，必须将此选项设置为 `true`。
+
+### feishu
+
+飞书/Lark 云端文档解析配置。支持的 URL 格式详见[资源管理](../api/02-resources.md)。
+
+```json
+{
+  "feishu": {
+    "app_id": "",
+    "app_secret": "",
+    "domain": "https://open.feishu.cn",
+    "max_rows_per_sheet": 1000,
+    "max_records_per_table": 1000
+  }
+}
+```
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `app_id` | str | 飞书应用 ID（也可通过 `FEISHU_APP_ID` 环境变量设置） |
+| `app_secret` | str | 飞书应用密钥（也可通过 `FEISHU_APP_SECRET` 环境变量设置） |
+| `domain` | str | 飞书 API 域名。Lark 国际版请设为 `https://open.larksuite.com` |
+| `max_rows_per_sheet` | int | 电子表格每个 sheet 最大导入行数（默认 `1000`） |
+| `max_records_per_table` | int | 多维表格每个表最大导入记录数（默认 `1000`） |
+
+**依赖**：`pip install 'openviking[bot-feishu]'`
+
+**Lark 国际版**：对于 Lark URL（`*.larksuite.com`），请将 `domain` 设为 `https://open.larksuite.com`。
 
 ### code
 
@@ -339,11 +479,27 @@ AST 提取支持：Python、JavaScript/TypeScript、Rust、Go、Java、C/C++。�
 }
 ```
 
+**OpenAI 兼容提供方（如 DashScope qwen3-rerank）：**
+
+```json
+{
+  "rerank": {
+    "provider": "openai",
+    "api_key": "your-api-key",
+    "api_base": "https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+    "model": "qwen3-rerank",
+    "threshold": 0.1
+  }
+}
+```
+
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `provider` | str | `"volcengine"` |
+| `provider` | str | `"volcengine"` 或 `"openai"` |
 | `api_key` | str | API Key |
 | `model` | str | 模型名称 |
+| `api_base` | str | 接口地址（openai 提供方专用） |
+| `threshold` | float | 分数阈值，低于此值的结果会被过滤。默认：`0.1` |
 
 如果未配置 Rerank，搜索仅使用向量相似度。
 
@@ -439,6 +595,19 @@ AST 提取支持：Python、JavaScript/TypeScript、Rust、Go、Java、C/C++。�
 | `prefix` | str | 用于命名空间隔离的可选键前缀 | "" |
 | `use_ssl` | bool | 为 S3 连接启用/禁用 SSL（HTTPS） | true |
 | `use_path_style` | bool | true 表示对 MinIO 和某些 S3 兼容服务使用 PathStyle；false 表示对 TOS 和某些 S3 兼容服务使用 VirtualHostStyle | true |
+| `directory_marker_mode` | str | 目录 marker 的持久化方式，可选 `none`、`empty`、`nonempty` | `"empty"` |
+
+`directory_marker_mode` 用来控制 AGFS 在 S3 中如何落目录对象：
+
+- `empty` 是默认值。AGFS 会写入 0 字节目录 marker，并保留空目录语义。
+- `nonempty` 会写入非空目录 marker。对于 TOS 这类拒绝 0 字节目录 marker 的 S3 兼容后端，应使用这个模式。
+- `none` 会让 AGFS 采用更接近原生 S3 prefix 的目录语义，不再创建目录 marker 对象。此时空目录不会被持久化，只有目录下至少存在一个子对象后，相关目录才可能被发现。
+
+典型选择：
+
+- 对 MinIO、SeaweedFS 以及大多数 PathStyle 后端，保持默认 `empty` 即可。
+- 对 TOS 或其他拒绝 0 字节目录 marker 的 VirtualHostStyle 后端，使用 `nonempty`。
+- 如果你想完全使用 prefix 风格行为，并且不需要持久化空目录，可以使用 `none`。
 
 </details>
 
@@ -480,7 +649,8 @@ AST 提取支持：Python、JavaScript/TypeScript、Rust、Go、Java、C/C++。�
         "region": "us-east-1",
         "access_key": "your-ak",
         "secret_key": "your-sk",
-        "use_path_style": false
+        "use_path_style": false,
+        "directory_marker_mode": "nonempty"
       }
     }
   }
@@ -489,10 +659,9 @@ AST 提取支持：Python、JavaScript/TypeScript、Rust、Go、Java、C/C++。�
 
 </details>
 
-
 #### vectordb
 
-向量库存储的配置 
+向量库存储的配置
 
 | 参数 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
@@ -566,6 +735,22 @@ openviking-server --config /path/to/ov.conf
 
 本文档上方各配置段（embedding、vlm、rerank、storage）均属于 `ov.conf`。SDK 嵌入模式和服务端共用此文件。
 
+如需配置 memory 相关行为，可在 `ov.conf` 中添加 `memory` 段：
+
+```json
+{
+  "memory": {
+    "agent_scope_mode": "user+agent"
+  }
+}
+```
+
+| 字段 | 说明 | 默认值 |
+|------|------|--------|
+| `agent_scope_mode` | Agent memory 命名空间模式：`"user+agent"` 按 `(user_id, agent_id)` 隔离；`"agent"` 仅按 `agent_id` 隔离，同一 agent 的不同用户共享 agent memory | `"user+agent"` |
+
+`agent_scope_mode` 只影响 `viking://agent/{agent_space}/memories/...` 这类 agent 级命名空间，不影响 `viking://user/{user_space}/memories/...` 下的 user memory。
+
 ### ovcli.conf
 
 HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远程服务端的配置文件：
@@ -574,6 +759,8 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
 {
   "url": "http://localhost:1933",
   "api_key": "your-secret-key",
+  "account": "acme",
+  "user": "alice",
   "agent_id": "my-agent",
   "output": "table"
 }
@@ -583,8 +770,16 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
 |------|------|--------|
 | `url` | 服务端地址 | （必填） |
 | `api_key` | API Key 认证（root key 或 user key） | `null`（无认证） |
+| `account` | 默认发送为 `X-OpenViking-Account` 的租户标识 | `null` |
+| `user` | 默认发送为 `X-OpenViking-User` 的用户标识 | `null` |
 | `agent_id` | Agent 标识，用于 agent space 隔离 | `null` |
 | `output` | 默认输出格式：`"table"` 或 `"json"` | `"table"` |
+
+也可以在单次命令里用 CLI 参数覆盖这些身份字段：
+
+```bash
+openviking --account acme --user alice --agent-id assistant-2 ls viking://
+```
 
 详见 [服务部署](./03-deployment.md)。
 
@@ -597,6 +792,7 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
   "server": {
     "host": "0.0.0.0",
     "port": 1933,
+    "auth_mode": "api_key",
     "root_api_key": "your-secret-root-key",
     "cors_origins": ["*"]
   }
@@ -607,12 +803,129 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
 |------|------|------|--------|
 | `host` | str | 绑定地址 | `0.0.0.0` |
 | `port` | int | 绑定端口 | `1933` |
-| `root_api_key` | str | Root API Key，启用多租户认证，不设则为开发模式 | `null` |
+| `auth_mode` | str | 认证模式：`"api_key"` 或 `"trusted"` | `"api_key"` |
+| `root_api_key` | str | Root API Key。在 `api_key` 模式下启用多租户认证 | `null` |
 | `cors_origins` | list | CORS 允许的来源 | `["*"]` |
 
-配置 `root_api_key` 后，服务端启用多租户认证。通过 Admin API 创建工作区和用户 key。不配置时为开发模式，不需要认证。
+`api_key` 模式使用 API Key 认证；`trusted` 模式信任上游网关或受信调用方注入的 `X-OpenViking-Account` / `X-OpenViking-User` 请求头。
+
+配置 `root_api_key` 后，服务端启用多租户认证。通过 Admin API 创建工作区和用户 key。只有在 `auth_mode = "api_key"` 且未配置 `root_api_key` 时，服务端才会进入开发模式。
 
 启动方式和部署详情见 [服务部署](./03-deployment.md)，认证详情见 [认证](./04-authentication.md)。
+
+## encryption 段
+
+启用静态数据加密，确保多租户环境下的数据安全与隔离。加密功能对用户完全透明，API 无变化。
+
+```json
+{
+  "encryption": {
+    "enabled": true,
+    "provider": "local|vault|volcengine_kms"
+  }
+}
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `enabled` | bool | 是否启用加密 | `false` |
+| `provider` | str | 密钥提供程序：`"local"`、`"vault"` 或 `"volcengine_kms"` | - |
+
+### Local（本地文件）
+
+适合开发环境和单节点部署：
+
+```json
+{
+  "encryption": {
+    "enabled": true,
+    "provider": "local",
+    "local": {
+      "key_file": "~/.openviking/master.key"
+    }
+  }
+}
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `local.key_file` | str | 根密钥文件路径 | `~/.openviking/master.key` |
+
+### Vault（HashiCorp Vault）
+
+适合生产环境和多云部署：
+
+```json
+{
+  "encryption": {
+    "enabled": true,
+    "provider": "vault",
+    "vault": {
+      "address": "https://vault.example.com:8200",
+      "token": "vault-token-xxx",
+      "mount_point": "transit",
+      "key_name": "openviking-root"
+    }
+  }
+}
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `vault.address` | str | Vault 服务地址 | - |
+| `vault.token` | str | Vault 访问令牌 | - |
+| `vault.mount_point` | str | Transit 引擎挂载点 | `"transit"` |
+| `vault.key_name` | str | 根密钥名称 | `"openviking-root"` |
+
+### Volcengine KMS（火山引擎）
+
+适合火山引擎云部署：
+
+```json
+{
+  "encryption": {
+    "enabled": true,
+    "provider": "volcengine_kms",
+    "volcengine_kms": {
+      "key_id": "kms-key-id-xxx",
+      "region": "cn-beijing",
+      "access_key": "AKLTxxxxxxxx",
+      "secret_key": "Tmpxxxxxxxx"
+    }
+  }
+}
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `volcengine_kms.key_id` | str | KMS 密钥 ID | - |
+| `volcengine_kms.region` | str | 区域 | `"cn-beijing"` |
+| `volcengine_kms.access_key` | str | 火山引擎 Access Key | - |
+| `volcengine_kms.secret_key` | str | 火山引擎 Secret Key | - |
+
+加密功能的详细说明见 [数据加密](../concepts/10-encryption.md)，完整使用流程见 [加密指南](./08-encryption.md)。
+
+## storage.transaction 段
+
+路径锁默认启用，通常无需配置。**默认行为是不等待**：若目标路径已被其他操作锁定，操作立即失败并抛出 `LockAcquisitionError`。若需要等待重试，请将 `lock_timeout` 设为正数。
+
+```json
+{
+  "storage": {
+    "transaction": {
+      "lock_timeout": 5.0,
+      "lock_expire": 300.0
+    }
+  }
+}
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `lock_timeout` | float | 获取路径锁的等待超时（秒）。`0` = 立即失败（默认）；`> 0` = 最多等待此时间后抛出 `LockAcquisitionError` | `0.0` |
+| `lock_expire` | float | 锁过期时间（秒）。超过此时间的锁将被视为崩溃进程遗留的陈旧锁并强制释放 | `300.0` |
+
+路径锁机制的详细说明见 [路径锁与崩溃恢复](../concepts/09-transaction.md)。
 
 ## 完整 Schema
 
@@ -634,12 +947,35 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
     "model": "string",
     "api_base": "string",
     "thinking": false,
-    "max_concurrent": 100
+    "max_concurrent": 100,
+    "extra_headers": {},
+    "stream": false
   },
   "rerank": {
-    "provider": "volcengine",
+    "provider": "volcengine|openai",
     "api_key": "string",
-    "model": "string"
+    "model": "string",
+    "api_base": "string",
+    "threshold": 0.1
+  },
+  "encryption": {
+    "enabled": false,
+    "provider": "local|vault|volcengine_kms",
+    "local": {
+      "key_file": "~/.openviking/master.key"
+    },
+    "vault": {
+      "address": "https://vault.example.com:8200",
+      "token": "string",
+      "mount_point": "transit",
+      "key_name": "openviking-root"
+    },
+    "volcengine_kms": {
+      "key_id": "string",
+      "region": "cn-beijing",
+      "access_key": "string",
+      "secret_key": "string"
+    }
   },
   "storage": {
     "workspace": "string",
@@ -647,6 +983,10 @@ HTTP 客户端（`SyncHTTPClient` / `AsyncHTTPClient`）和 CLI 工具连接远�
       "backend": "local|s3|memory",
       "url": "string",
       "timeout": 10
+    },
+    "transaction": {
+      "lock_timeout": 0.0,
+      "lock_expire": 300.0
     },
     "vectordb": {
       "backend": "local|remote",

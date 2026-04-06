@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Local Client for OpenViking.
 
 Implements BaseClient interface using direct service calls (embedded mode).
@@ -9,9 +9,26 @@ from typing import Any, Dict, List, Optional, Union
 
 from openviking.server.identity import RequestContext, Role
 from openviking.service import OpenVikingService
+from openviking.telemetry import TelemetryRequest
+from openviking.telemetry.execution import (
+    attach_telemetry_payload,
+    run_with_telemetry,
+)
 from openviking_cli.client.base import BaseClient
 from openviking_cli.session.user_id import UserIdentifier
 from openviking_cli.utils import run_async
+
+
+def _to_jsonable(value: Any) -> Any:
+    """Convert internal objects into JSON-serializable values."""
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    if isinstance(value, list):
+        return [_to_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _to_jsonable(v) for k, v in value.items()}
+    return value
 
 
 class LocalClient(BaseClient):
@@ -62,23 +79,37 @@ class LocalClient(BaseClient):
         instruction: str = "",
         wait: bool = False,
         timeout: Optional[float] = None,
+        build_index: bool = True,
+        summarize: bool = False,
+        telemetry: TelemetryRequest = False,
+        watch_interval: float = 0,
         **kwargs,
     ) -> Dict[str, Any]:
         """Add resource to OpenViking."""
-        # Validate that only one of 'to' or 'parent' is set
         if to and parent:
             raise ValueError("Cannot specify both 'to' and 'parent' at the same time.")
 
-        return await self._service.resources.add_resource(
-            path=path,
-            ctx=self._ctx,
-            to=to,
-            parent=parent,
-            reason=reason,
-            instruction=instruction,
-            wait=wait,
-            timeout=timeout,
-            **kwargs,
+        execution = await run_with_telemetry(
+            operation="resources.add_resource",
+            telemetry=telemetry,
+            fn=lambda: self._service.resources.add_resource(
+                path=path,
+                ctx=self._ctx,
+                to=to,
+                parent=parent,
+                reason=reason,
+                instruction=instruction,
+                wait=wait,
+                timeout=timeout,
+                build_index=build_index,
+                summarize=summarize,
+                watch_interval=watch_interval,
+                **kwargs,
+            ),
+        )
+        return attach_telemetry_payload(
+            execution.result,
+            execution.telemetry,
         )
 
     async def add_skill(
@@ -86,13 +117,22 @@ class LocalClient(BaseClient):
         data: Any,
         wait: bool = False,
         timeout: Optional[float] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add skill to OpenViking."""
-        return await self._service.resources.add_skill(
-            data=data,
-            ctx=self._ctx,
-            wait=wait,
-            timeout=timeout,
+        execution = await run_with_telemetry(
+            operation="resources.add_skill",
+            telemetry=telemetry,
+            fn=lambda: self._service.resources.add_skill(
+                data=data,
+                ctx=self._ctx,
+                wait=wait,
+                timeout=timeout,
+            ),
+        )
+        return attach_telemetry_payload(
+            execution.result,
+            execution.telemetry,
         )
 
     async def wait_processed(self, timeout: Optional[float] = None) -> Dict[str, Any]:
@@ -196,15 +236,24 @@ class LocalClient(BaseClient):
         limit: int = 10,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict[str, Any]] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Any:
         """Semantic search without session context."""
-        return await self._service.search.find(
-            query=query,
-            ctx=self._ctx,
-            target_uri=target_uri,
-            limit=limit,
-            score_threshold=score_threshold,
-            filter=filter,
+        execution = await run_with_telemetry(
+            operation="search.find",
+            telemetry=telemetry,
+            fn=lambda: self._service.search.find(
+                query=query,
+                ctx=self._ctx,
+                target_uri=target_uri,
+                limit=limit,
+                score_threshold=score_threshold,
+                filter=filter,
+            ),
+        )
+        return attach_telemetry_payload(
+            execution.result,
+            execution.telemetry,
         )
 
     async def search(
@@ -215,20 +264,33 @@ class LocalClient(BaseClient):
         limit: int = 10,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict[str, Any]] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Any:
         """Semantic search with optional session context."""
-        session = None
-        if session_id:
-            session = self._service.sessions.session(self._ctx, session_id)
-            await session.load()
-        return await self._service.search.search(
-            query=query,
-            ctx=self._ctx,
-            target_uri=target_uri,
-            session=session,
-            limit=limit,
-            score_threshold=score_threshold,
-            filter=filter,
+
+        async def _search():
+            session = None
+            if session_id:
+                session = self._service.sessions.session(self._ctx, session_id)
+                await session.load()
+            return await self._service.search.search(
+                query=query,
+                ctx=self._ctx,
+                target_uri=target_uri,
+                session=session,
+                limit=limit,
+                score_threshold=score_threshold,
+                filter=filter,
+            )
+
+        execution = await run_with_telemetry(
+            operation="search.search",
+            telemetry=telemetry,
+            fn=_search,
+        )
+        return attach_telemetry_payload(
+            execution.result,
+            execution.telemetry,
         )
 
     async def grep(self, uri: str, pattern: str, case_insensitive: bool = False) -> Dict[str, Any]:
@@ -271,22 +333,50 @@ class LocalClient(BaseClient):
         """List all sessions."""
         return await self._service.sessions.sessions(self._ctx)
 
-    async def get_session(self, session_id: str) -> Dict[str, Any]:
+    async def get_session(self, session_id: str, *, auto_create: bool = False) -> Dict[str, Any]:
         """Get session details."""
-        session = await self._service.sessions.get(session_id, self._ctx)
-        return {
-            "session_id": session.session_id,
-            "user": session.user.to_dict(),
-            "message_count": len(session.messages),
-        }
+        session = await self._service.sessions.get(session_id, self._ctx, auto_create=auto_create)
+        result = session.meta.to_dict()
+        result["user"] = session.user.to_dict()
+        return result
+
+    async def get_session_context(
+        self, session_id: str, token_budget: int = 128_000
+    ) -> Dict[str, Any]:
+        """Get assembled session context."""
+        session = self._service.sessions.session(self._ctx, session_id)
+        await session.load()
+        result = await session.get_session_context(token_budget=token_budget)
+        return _to_jsonable(result)
+
+    async def get_session_archive(self, session_id: str, archive_id: str) -> Dict[str, Any]:
+        """Get one completed archive for a session."""
+        session = self._service.sessions.session(self._ctx, session_id)
+        await session.load()
+        result = await session.get_session_archive(archive_id)
+        return _to_jsonable(result)
 
     async def delete_session(self, session_id: str) -> None:
         """Delete a session."""
         await self._service.sessions.delete(session_id, self._ctx)
 
-    async def commit_session(self, session_id: str) -> Dict[str, Any]:
+    async def commit_session(
+        self, session_id: str, telemetry: TelemetryRequest = False
+    ) -> Dict[str, Any]:
         """Commit a session (archive and extract memories)."""
-        return await self._service.sessions.commit(session_id, self._ctx)
+        execution = await run_with_telemetry(
+            operation="session.commit",
+            telemetry=telemetry,
+            fn=lambda: self._service.sessions.commit(session_id, self._ctx),
+        )
+        return attach_telemetry_payload(
+            execution.result,
+            execution.telemetry,
+        )
+
+    async def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Query background task status."""
+        return await self._service.sessions.get_commit_task(task_id)
 
     async def add_message(
         self,
@@ -294,6 +384,7 @@ class LocalClient(BaseClient):
         role: str,
         content: Optional[str] = None,
         parts: Optional[List[Dict[str, Any]]] = None,
+        created_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Add a message to a session.
 
@@ -302,9 +393,12 @@ class LocalClient(BaseClient):
             role: Message role ("user" or "assistant")
             content: Text content (simple mode, backward compatible)
             parts: Parts array (full Part support mode)
+            created_at: Message creation time (ISO format string)
 
         If both content and parts are provided, parts takes precedence.
         """
+        from datetime import datetime
+
         from openviking.message.part import Part, TextPart, part_from_dict
 
         session = self._service.sessions.session(self._ctx, session_id)
@@ -318,7 +412,15 @@ class LocalClient(BaseClient):
         else:
             raise ValueError("Either content or parts must be provided")
 
-        session.add_message(role, message_parts)
+        # 解析 created_at
+        msg_created_at = None
+        if created_at:
+            try:
+                msg_created_at = datetime.fromisoformat(created_at)
+            except ValueError:
+                pass
+
+        session.add_message(role, message_parts, created_at=msg_created_at)
         return {
             "session_id": session_id,
             "message_count": len(session.messages),
@@ -389,7 +491,7 @@ class LocalClient(BaseClient):
         Returns:
             SystemStatus containing health status of all components.
         """
-        return self._service.debug.observer.system
+        return self._service.debug.observer.system()
 
     def is_healthy(self) -> bool:
         """Quick health check (synchronous).

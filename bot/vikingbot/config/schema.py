@@ -47,6 +47,13 @@ class AgentMemoryMode(str, Enum):
     PER_CHANNEL = "per-channel"
 
 
+class BotMode(str, Enum):
+    """Bot running mode enumeration."""
+    NORMAL = "normal"
+    READONLY = "readonly"
+    DEBUG = "debug"
+
+
 class BaseChannelConfig(BaseModel):
     """Base channel configuration."""
 
@@ -104,11 +111,12 @@ class FeishuChannelConfig(BaseChannelConfig):
 
     type: ChannelType = ChannelType.FEISHU
     app_id: str = ""
-    open_id: str = ""
+    bot_name: str = ""
     app_secret: str = ""
     encrypt_key: str = ""
     verification_token: str = ""
-    allow_from: list[str] = Field(default_factory=list)  ## 允许更新Agent对话的Feishu用户ID列表
+    allow_from: list[str] = Field(default_factory=list)
+    allow_cmd_from: list[str] = Field(default_factory=list)  ## 允许执行命令的Feishu用户ID列表
     thread_require_mention: bool = Field(default=True, description="话题群模式下是否需要@才响应：默认True=所有消息必须@才响应；False=新话题首条消息无需@，后续回复必须@")
 
     def channel_id(self) -> str:
@@ -437,6 +445,7 @@ class WebSearchConfig(BaseModel):
     """Web search tool configuration."""
 
     api_key: str = ""  # Brave Search API key
+    tavily_api_key: str = ""  # Tavily Search API key
     max_results: int = 5
 
 
@@ -615,7 +624,12 @@ class Config(BaseSettings):
     )
     storage_workspace: Optional[str] = None  # From ov.conf root level storage.workspace
     use_local_memory: bool = False
-    read_only: bool = False
+    mode: BotMode = BotMode.NORMAL
+
+    @property
+    def read_only(self) -> bool:
+        """Backward compatibility for read_only property."""
+        return self.mode == BotMode.READONLY
 
     @property
     def channels_config(self) -> ChannelsConfig:

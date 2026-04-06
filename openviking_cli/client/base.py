@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Base client interface for OpenViking.
 
 Defines the abstract base class that both LocalClient and AsyncHTTPClient implement.
@@ -7,6 +7,8 @@ Defines the abstract base class that both LocalClient and AsyncHTTPClient implem
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Union
+
+from openviking.telemetry import TelemetryRequest
 
 
 class BaseClient(ABC):
@@ -39,6 +41,8 @@ class BaseClient(ABC):
         instruction: str = "",
         wait: bool = False,
         timeout: Optional[float] = None,
+        watch_interval: float = 0,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add resource to OpenViking."""
 
@@ -48,6 +52,7 @@ class BaseClient(ABC):
         data: Any,
         wait: bool = False,
         timeout: Optional[float] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add skill to OpenViking."""
         ...
@@ -138,6 +143,7 @@ class BaseClient(ABC):
         limit: int = 10,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Any:
         """Semantic search without session context."""
         ...
@@ -151,6 +157,7 @@ class BaseClient(ABC):
         limit: int = 10,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict] = None,
+        telemetry: TelemetryRequest = False,
     ) -> Any:
         """Semantic search with optional session context."""
         ...
@@ -195,8 +202,20 @@ class BaseClient(ABC):
         ...
 
     @abstractmethod
-    async def get_session(self, session_id: str) -> Dict[str, Any]:
+    async def get_session(self, session_id: str, *, auto_create: bool = False) -> Dict[str, Any]:
         """Get session details."""
+        ...
+
+    @abstractmethod
+    async def get_session_context(
+        self, session_id: str, token_budget: int = 128_000
+    ) -> Dict[str, Any]:
+        """Get assembled session context for a session."""
+        ...
+
+    @abstractmethod
+    async def get_session_archive(self, session_id: str, archive_id: str) -> Dict[str, Any]:
+        """Get one completed archive for a session."""
         ...
 
     @abstractmethod
@@ -205,7 +224,9 @@ class BaseClient(ABC):
         ...
 
     @abstractmethod
-    async def commit_session(self, session_id: str) -> Dict[str, Any]:
+    async def commit_session(
+        self, session_id: str, telemetry: TelemetryRequest = False
+    ) -> Dict[str, Any]:
         """Commit a session (archive and extract memories)."""
         ...
 
@@ -216,6 +237,7 @@ class BaseClient(ABC):
         role: str,
         content: str | None = None,
         parts: list[dict] | None = None,
+        created_at: str | None = None,
     ) -> Dict[str, Any]:
         """Add a message to a session.
 
@@ -224,6 +246,7 @@ class BaseClient(ABC):
             role: Message role ("user" or "assistant")
             content: Text content (simple mode)
             parts: Parts array (full Part support: TextPart, ContextPart, ToolPart)
+            created_at: Message creation time (ISO format string)
 
         If both content and parts are provided, parts takes precedence.
         """

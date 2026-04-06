@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 import random
 import time
 from abc import ABC, abstractmethod
@@ -76,27 +76,29 @@ class EmbedderBase(ABC):
         self.config = config or {}
 
     @abstractmethod
-    def embed(self, text: str) -> EmbedResult:
+    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         """Embed single text
 
         Args:
             text: Input text
+            is_query: Flag to indicate if this is a query embedding
 
         Returns:
             EmbedResult: Embedding result containing dense_vector, sparse_vector, or both
         """
         pass
 
-    def embed_batch(self, texts: List[str]) -> List[EmbedResult]:
+    def embed_batch(self, texts: List[str], is_query: bool = False) -> List[EmbedResult]:
         """Batch embedding (default implementation loops, subclasses can override for optimization)
 
         Args:
             texts: List of texts
+            is_query: Flag to indicate if these are query embeddings
 
         Returns:
             List[EmbedResult]: List of embedding results
         """
-        return [self.embed(text) for text in texts]
+        return [self.embed(text, is_query=is_query) for text in texts]
 
     def close(self):
         """Release resources, subclasses can override as needed"""
@@ -127,11 +129,12 @@ class DenseEmbedderBase(EmbedderBase):
     """
 
     @abstractmethod
-    def embed(self, text: str) -> EmbedResult:
+    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         """Perform dense embedding on text
 
         Args:
             text: Input text
+            is_query: Flag to indicate if this is a query embedding
 
         Returns:
             EmbedResult: Result containing only dense_vector
@@ -159,11 +162,12 @@ class SparseEmbedderBase(EmbedderBase):
     """
 
     @abstractmethod
-    def embed(self, text: str) -> EmbedResult:
+    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         """Perform sparse embedding on text
 
         Args:
             text: Input text
+            is_query: Flag to indicate if this is a query embedding
 
         Returns:
             EmbedResult: Result containing only sparse_vector
@@ -187,11 +191,12 @@ class HybridEmbedderBase(EmbedderBase):
     """
 
     @abstractmethod
-    def embed(self, text: str) -> EmbedResult:
+    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         """Perform hybrid embedding on text
 
         Args:
             text: Input text
+            is_query: Flag to indicate if this is a query embedding
 
         Returns:
             EmbedResult: Result containing both dense_vector and sparse_vector
@@ -234,19 +239,19 @@ class CompositeHybridEmbedder(HybridEmbedderBase):
         self.dense_embedder = dense_embedder
         self.sparse_embedder = sparse_embedder
 
-    def embed(self, text: str) -> EmbedResult:
+    def embed(self, text: str, is_query: bool = False) -> EmbedResult:
         """Combine results from both embedders"""
-        dense_res = self.dense_embedder.embed(text)
-        sparse_res = self.sparse_embedder.embed(text)
+        dense_res = self.dense_embedder.embed(text, is_query=is_query)
+        sparse_res = self.sparse_embedder.embed(text, is_query=is_query)
 
         return EmbedResult(
             dense_vector=dense_res.dense_vector, sparse_vector=sparse_res.sparse_vector
         )
 
-    def embed_batch(self, texts: List[str]) -> List[EmbedResult]:
+    def embed_batch(self, texts: List[str], is_query: bool = False) -> List[EmbedResult]:
         """Combine batch results"""
-        dense_results = self.dense_embedder.embed_batch(texts)
-        sparse_results = self.sparse_embedder.embed_batch(texts)
+        dense_results = self.dense_embedder.embed_batch(texts, is_query=is_query)
+        sparse_results = self.sparse_embedder.embed_batch(texts, is_query=is_query)
 
         return [
             EmbedResult(dense_vector=d.dense_vector, sparse_vector=s.sparse_vector)

@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """Tests for SkillProcessor None data handling.
 
 Verifies that SkillProcessor raises a clear ValueError when
@@ -43,3 +43,21 @@ class TestParseSkillNoneData:
         processor = SkillProcessor(vikingdb=None)
         with pytest.raises(ValueError, match="Unsupported data type"):
             processor._parse_skill(12345)
+
+    def test_parse_skill_long_raw_content_raises_oserror(self):
+        """Long raw SKILL.md content should still surface path probing errors."""
+        processor = SkillProcessor(vikingdb=None)
+        long_description = "telemetry " * 80
+        raw_skill = (
+            "---\n"
+            "name: telemetry-demo-skill\n"
+            f"description: {long_description}\n"
+            "tags:\n"
+            "  - telemetry\n"
+            "---\n\n"
+            "# Telemetry Demo Skill\n\n"
+            "Use this skill to validate telemetry ingestion.\n"
+        )
+
+        with pytest.raises(OSError, match="File name too long"):
+            processor._parse_skill(raw_skill)

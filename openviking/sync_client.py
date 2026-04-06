@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0
 """
 Synchronous OpenViking client implementation.
 """
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from openviking.session import Session
 
 from openviking.async_client import AsyncOpenViking
+from openviking.telemetry import TelemetryRequest
 from openviking_cli.utils import run_async
 
 
@@ -46,9 +47,19 @@ class SyncOpenViking:
         """List all sessions."""
         return run_async(self._async_client.list_sessions())
 
-    def get_session(self, session_id: str) -> Dict[str, Any]:
+    def get_session(self, session_id: str, *, auto_create: bool = False) -> Dict[str, Any]:
         """Get session details."""
-        return run_async(self._async_client.get_session(session_id))
+        return run_async(self._async_client.get_session(session_id, auto_create=auto_create))
+
+    def get_session_context(self, session_id: str, token_budget: int = 128_000) -> Dict[str, Any]:
+        """Get assembled session context."""
+        return run_async(
+            self._async_client.get_session_context(session_id, token_budget=token_budget)
+        )
+
+    def get_session_archive(self, session_id: str, archive_id: str) -> Dict[str, Any]:
+        """Get one completed archive for a session."""
+        return run_async(self._async_client.get_session_archive(session_id, archive_id))
 
     def delete_session(self, session_id: str) -> None:
         """Delete a session."""
@@ -73,9 +84,15 @@ class SyncOpenViking:
         """
         return run_async(self._async_client.add_message(session_id, role, content, parts))
 
-    def commit_session(self, session_id: str) -> Dict[str, Any]:
+    def commit_session(
+        self, session_id: str, telemetry: TelemetryRequest = False
+    ) -> Dict[str, Any]:
         """Commit a session (archive and extract memories)."""
-        return run_async(self._async_client.commit_session(session_id))
+        return run_async(self._async_client.commit_session(session_id, telemetry=telemetry))
+
+    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Query background task status."""
+        return run_async(self._async_client.get_task(task_id))
 
     def add_resource(
         self,
@@ -88,6 +105,7 @@ class SyncOpenViking:
         timeout: float = None,
         build_index: bool = True,
         summarize: bool = False,
+        telemetry: TelemetryRequest = False,
         **kwargs,
     ) -> Dict[str, Any]:
         """Add resource to OpenViking (resources scope only)
@@ -98,6 +116,8 @@ class SyncOpenViking:
             **kwargs: Extra options forwarded to the parser chain, e.g.
                 ``strict``, ``ignore_dirs``, ``include``, ``exclude``.
         """
+        if to and parent:
+            raise ValueError("Cannot specify both 'to' and 'parent' at the same time.")
         return run_async(
             self._async_client.add_resource(
                 path=path,
@@ -109,6 +129,7 @@ class SyncOpenViking:
                 timeout=timeout,
                 build_index=build_index,
                 summarize=summarize,
+                telemetry=telemetry,
                 **kwargs,
             )
         )
@@ -118,9 +139,12 @@ class SyncOpenViking:
         data: Any,
         wait: bool = False,
         timeout: float = None,
+        telemetry: TelemetryRequest = False,
     ) -> Dict[str, Any]:
         """Add skill to OpenViking."""
-        return run_async(self._async_client.add_skill(data, wait=wait, timeout=timeout))
+        return run_async(
+            self._async_client.add_skill(data, wait=wait, timeout=timeout, telemetry=telemetry)
+        )
 
     def search(
         self,
@@ -131,11 +155,12 @@ class SyncOpenViking:
         limit: int = 10,
         score_threshold: Optional[float] = None,
         filter: Optional[Dict] = None,
+        telemetry: TelemetryRequest = False,
     ):
         """Execute complex retrieval (intent analysis, hierarchical retrieval)."""
         return run_async(
             self._async_client.search(
-                query, target_uri, session, session_id, limit, score_threshold, filter
+                query, target_uri, session, session_id, limit, score_threshold, filter, telemetry
             )
         )
 
@@ -145,9 +170,20 @@ class SyncOpenViking:
         target_uri: str = "",
         limit: int = 10,
         score_threshold: Optional[float] = None,
+        filter: Optional[Dict] = None,
+        telemetry: TelemetryRequest = False,
     ):
         """Quick retrieval"""
-        return run_async(self._async_client.find(query, target_uri, limit, score_threshold))
+        return run_async(
+            self._async_client.find(
+                query,
+                target_uri,
+                limit,
+                score_threshold,
+                filter,
+                telemetry,
+            )
+        )
 
     def abstract(self, uri: str) -> str:
         """Read L0 abstract"""
